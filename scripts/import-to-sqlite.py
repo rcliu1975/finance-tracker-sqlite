@@ -23,7 +23,6 @@ def load_script_module(script_name: str, module_name: str):
 
 CSV_IMPORT = load_script_module("import-csv-to-sqlite.py", "import_csv_to_sqlite")
 ITEM_IMPORT = load_script_module("import-items-to-sqlite.py", "import_items_to_sqlite")
-FIRESTORE_IMPORT = load_script_module("export-firestore-to-sqlite.py", "export_firestore_to_sqlite")
 SNAPSHOTS = load_script_module("rebuild-sqlite-snapshots.py", "rebuild_sqlite_snapshots")
 
 
@@ -45,18 +44,6 @@ def build_parser() -> argparse.ArgumentParser:
     items_parser.add_argument("--items-csv", required=True, help="Items CSV path.")
     items_parser.add_argument("--user-id", default="", help="Optional user id override. Defaults to the first user in the database.")
 
-    firestore_parser = subparsers.add_parser("firestore", help="Import a Firebase / Firestore user into SQLite.")
-    firestore_parser.add_argument("--db", required=True, help="Target SQLite database path.")
-    firestore_parser.add_argument("--uid", default="", help="Target Firebase Auth uid.")
-    firestore_parser.add_argument("--email", default="", help="Resolve target uid by email.")
-    firestore_parser.add_argument("--emulator", action="store_true", help="Read from Firebase Emulator.")
-    firestore_parser.add_argument("--production", action="store_true", help="Read from production Firebase.")
-    firestore_parser.add_argument("--env-file", default=".env", help="Env file path. Default: ./ .env")
-    firestore_parser.add_argument("--host", default="", help="Override Emulator host.")
-    firestore_parser.add_argument("--auth-port", type=int, default=0, help="Override Auth Emulator port.")
-    firestore_parser.add_argument("--firestore-port", type=int, default=0, help="Override Firestore Emulator port.")
-    firestore_parser.add_argument("--project", default="", help="Override Firebase project id.")
-    firestore_parser.add_argument("--replace", action="store_true", help="Replace the target database if it already exists.")
 
     return parser
 
@@ -216,157 +203,6 @@ def import_items_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def write_firestore_payload(
-    connection: sqlite3.Connection,
-    user: dict[str, str],
-    settings: dict | None,
-    accounts: list[dict],
-    categories: list[dict],
-    recurring: list[dict],
-    transactions: list[dict],
-) -> None:
-    ensure_user(connection, user["uid"], user["email"], user["display_name"])
-    connection.execute(
-        """
-        UPDATE user_settings
-        SET monthly_budget = ?,
-            recurring_applied_month = ?,
-            snapshot_dirty_from_month = ?,
-            legacy_transactions_checked_at = ?,
-            updated_at = unixepoch()
-        WHERE user_id = ?
-        """,
-        (
-            int((settings or {}).get("monthlyBudget", 0) or 0),
-            str((settings or {}).get("recurringAppliedMonth", "") or ""),
-            str((settings or {}).get("snapshotDirtyFromMonth", "") or ""),
-            int((settings or {}).get("legacyTransactionsCheckedAt", 0) or 0),
-            user["uid"],
-        ),
-    )
-
-    for account in accounts:
-        connection.execute(
-            """
-            INSERT INTO accounts (id, user_id, name, type, currency, opening_balance, order_index, is_protected, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(account["id"]),
-                user["uid"],
-                str(account.get("name", "") or ""),
-                str(account.get("type", "") or ""),
-                str(account.get("currency", "TWD") or "TWD"),
-                int(account.get("balance", 0) or 0),
-                int(account.get("order", 0) or 0),
-                1 if bool(account.get("protected")) else 0,
-                int(account.get("createdAt", 0) or 0),
-                int(account.get("createdAt", 0) or 0),
-            ),
-        )
-
-    for category in categories:
-        connection.execute(
-            """
-            INSERT INTO categories (id, user_id, name, type, order_index, is_protected, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(category["id"]),
-                user["uid"],
-                str(category.get("name", "") or ""),
-                str(category.get("type", "") or ""),
-                int(category.get("order", 0) or 0),
-                1 if bool(category.get("protected")) else 0,
-                int(category.get("createdAt", 0) or 0),
-                int(category.get("createdAt", 0) or 0),
-            ),
-        )
-
-    for item in recurring:
-        connection.execute(
-            """
-            INSERT INTO recurring_entries (id, user_id, name, account_id, category_id, amount, day_of_month, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(item["id"]),
-                user["uid"],
-                str(item.get("name", "") or ""),
-                str(item.get("accountId", "") or ""),
-                str(item.get("categoryId", "") or ""),
-                int(item.get("amount", 0) or 0),
-                int(item.get("day", 0) or 0),
-                int(item.get("createdAt", 0) or 0),
-                int(item.get("createdAt", 0) or 0),
-            ),
-        )
-
-    for item in transactions:
-        connection.execute(
-            """
-            INSERT INTO transactions (
-              id, user_id, txn_date, from_kind, from_id, to_kind, to_id, from_amount, to_amount, note, memo, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(item["id"]),
-                user["uid"],
-                str(item.get("date", "") or ""),
-                str(item.get("fromItem", {}).get("kind", "") or ""),
-                str(item.get("fromItem", {}).get("id", "") or ""),
-                str(item.get("toItem", {}).get("kind", "") or ""),
-                str(item.get("toItem", {}).get("id", "") or ""),
-                int(item.get("fromAmount", item.get("amount", 0)) or 0),
-                int(item.get("toAmount", item.get("amount", 0)) or 0),
-                str(item.get("note", "") or ""),
-                str(item.get("memo", "") or ""),
-                int(item.get("createdAt", 0) or 0),
-                int(item.get("createdAt", 0) or 0),
-            ),
-        )
-
-
-def import_firestore_command(args: argparse.Namespace) -> int:
-    FIRESTORE_IMPORT.validate_args(args)
-    env_config = FIRESTORE_IMPORT.parse_env_file(Path(args.env_file).expanduser().resolve())
-    runtime = FIRESTORE_IMPORT.build_runtime(args, env_config)
-    target_user = FIRESTORE_IMPORT.resolve_target_user(runtime, args)
-    access_token = "" if runtime["use_emulator"] else FIRESTORE_IMPORT.get_access_token()
-    uid = target_user["uid"]
-
-    accounts = FIRESTORE_IMPORT.list_collection_documents(runtime, access_token, f"users/{uid}/accounts")
-    categories = FIRESTORE_IMPORT.list_collection_documents(runtime, access_token, f"users/{uid}/categories")
-    recurring = FIRESTORE_IMPORT.list_collection_documents(runtime, access_token, f"users/{uid}/recurring")
-    transactions = FIRESTORE_IMPORT.list_collection_documents(runtime, access_token, f"users/{uid}/transactions")
-    settings = FIRESTORE_IMPORT.get_document(runtime, access_token, f"users/{uid}/meta/settings")
-
-    db_path = Path(args.db).expanduser().resolve()
-    connection = open_database(db_path, args.replace)
-    try:
-        ensure_user(connection, uid, target_user["email"], target_user["display_name"])
-        if not args.replace:
-            require_no_transactions(connection, uid)
-            clear_user_data(connection, uid)
-        write_firestore_payload(connection, target_user, settings, accounts, categories, recurring, transactions)
-        snapshot_summary = rebuild_snapshots(connection, uid)
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-
-    print(f"SQLite database updated: {db_path}")
-    print(f"User: {uid}")
-    print(f"Accounts imported: {len(accounts)}")
-    print(f"Categories imported: {len(categories)}")
-    print(f"Recurring imported: {len(recurring)}")
-    print(f"Transactions imported: {len(transactions)}")
-    print(f"Snapshots rebuilt: {len(snapshot_summary['snapshots'])}")
-    return 0
-
-
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
@@ -374,8 +210,6 @@ def main() -> int:
         return import_csv_command(args)
     if args.command == "items":
         return import_items_command(args)
-    if args.command == "firestore":
-        return import_firestore_command(args)
     raise RuntimeError(f"未知命令：{args.command}")
 
 

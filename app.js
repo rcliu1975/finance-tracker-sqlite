@@ -381,6 +381,9 @@ async function markSnapshotDirtyFromMonth(month) {
   if (!/^\d{4}-\d{2}$/.test(normalizedMonth) || !state.uid) {
     return;
   }
+  // Compare against the server's current value: the bridge clears dirty after a rebuild,
+  // and a stale local value must not suppress a new dirty marker.
+  await loadSettingsState();
   const nextMonth = earlierMonth(state.settings.snapshotDirtyFromMonth, normalizedMonth) || normalizedMonth;
   if (nextMonth === state.settings.snapshotDirtyFromMonth) {
     return;
@@ -1091,24 +1094,9 @@ async function handleEmailAuth(event) {
 }
 
 function formatAuthError(action, error) {
-  const code = String(error?.code || "");
+  // The SQLite bridge already returns user-facing (Chinese) messages.
   const prefix = action === "register" ? "建立帳號失敗" : "Email 登入失敗";
-  const messages = {
-    "auth/email-already-in-use": "這個 Email 已經註冊，請直接登入。",
-    "auth/invalid-credential": "Email 或密碼不正確。",
-    INVALID_LOGIN_CREDENTIALS: "Email 或密碼不正確，或這個帳號尚未註冊。",
-    "auth/invalid-email": "Email 格式不正確。",
-    "auth/missing-password": "請輸入密碼。",
-    "auth/weak-password": "密碼至少需要 6 個字元。",
-    "auth/user-not-found": appRuntime.supportsCredentialRegistration
-      ? "找不到這個帳號，請先註冊。"
-      : "找不到這個帳號，請確認 sqlite:frontend 啟動時指定的 Email。",
-    "auth/wrong-password": "密碼不正確。",
-    "auth/network-request-failed": "網路連線失敗，請稍後再試。",
-    "auth/too-many-requests": "嘗試次數過多，請稍後再試。"
-  };
-
-  return `${prefix}：${messages[code] || code || error?.message || "未知錯誤"}`;
+  return `${prefix}：${error?.message || "未知錯誤"}`;
 }
 
 async function handleTransactionSubmit(event) {
@@ -2582,12 +2570,20 @@ async function deleteDesktopSettingsItem() {
   if (!window.confirm("確定要刪除此項目嗎？")) {
     return;
   }
+  // Quick hint from data already in memory. The loaded view may not cover all history,
+  // so the backend re-checks every transaction and refuses (HTTP 409) if still in use.
   if (isItemReferenced(item)) {
     showMessage("此項目已有記錄或固定支出在使用，不能直接刪除。", "無法刪除");
     return;
   }
 
-  await dataBackend.deleteUserCollectionDocument(item.collection, item.id);
+  try {
+    await dataBackend.deleteUserCollectionDocument(item.collection, item.id);
+  } catch (error) {
+    // The backend re-checks references and may refuse (HTTP 409).
+    showMessage(error?.message || "刪除失敗，請稍後再試。", "無法刪除");
+    return;
+  }
   state.desktopSettingsSelectedId = "";
   await loadReferenceDataState();
   renderAll();
@@ -3577,9 +3573,16 @@ function buildAccountBalances(maxMonth = "") {
       continue;
     }
 
-    state.accounts.forEach((account) => {
-      balances[account.id] = (balances[account.id] || 0) + getTransactionAccountContribution(transaction, account.id);
-    });
+    // Only the from/to accounts of this transaction change; skip the rest.
+    for (const [side, item] of [
+      ["from", getTransactionFromItem(transaction)],
+      ["to", getTransactionToItem(transaction)]
+    ]) {
+      if (item.kind !== "account" || !item.id || !Object.hasOwn(balances, item.id)) {
+        continue;
+      }
+      balances[item.id] += signedItemDelta(item, side, getTransactionSideAmount(transaction, side));
+    }
   }
 
   state.derivedDataCache.accountBalances.set(cacheKey, balances);
@@ -4656,13 +4659,13 @@ function escapeAttr(value) {
   return escapeHtml(value);
 }
 
-function isItemReferenced(item) {
+function isItemReferenced(item, transactions = state.transactions) {
   if (!item) {
     return false;
   }
 
   const transactionKind = item.collection === "accounts" ? "account" : "category";
-  const usedInTransactions = state.transactions.some((transaction) => {
+  const usedInTransactions = transactions.some((transaction) => {
     return (
       (transaction.fromItem?.kind === transactionKind && transaction.fromItem?.id === item.id) ||
       (transaction.toItem?.kind === transactionKind && transaction.toItem?.id === item.id)

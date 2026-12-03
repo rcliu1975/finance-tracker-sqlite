@@ -7,13 +7,15 @@ import importlib.util
 import json
 import os
 import secrets
+import threading
 import time
+from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from sqlite_migration_lib import connect_sqlite, has_column, next_id
+from sqlite_migration_lib import connect_sqlite, has_column, list_months, next_id
 
 
 def load_script_module(script_name: str, module_name: str):
@@ -408,6 +410,52 @@ def rebuild_monthly_snapshots(conn, user_id: str, from_month: str = ""):
     return summary
 
 
+def previous_month_key(today: date | None = None) -> str:
+    current = today or date.today()
+    if current.month == 1:
+        return f"{current.year - 1:04d}-12"
+    return f"{current.year:04d}-{current.month - 1:02d}"
+
+
+def find_missing_snapshot_months(conn, user_id: str, closed_through: str) -> list[str]:
+    """Months from the first transaction up to `closed_through` that have no snapshot row."""
+    row = conn.execute(
+        "SELECT MIN(txn_date), MAX(txn_date) FROM transactions WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if not row or not row[0]:
+        return []
+    first_month, last_month = str(row[0])[:7], str(row[1])[:7]
+    # Snapshots never extend past the last transaction month, so do not expect them beyond it.
+    upper = min(closed_through, last_month)
+    if first_month > upper:
+        return []
+    existing = {
+        str(r[0])
+        for r in conn.execute("SELECT month FROM monthly_snapshots WHERE user_id = ?", (user_id,)).fetchall()
+    }
+    return [month for month in list_months(first_month, upper) if month not in existing]
+
+
+def read_dirty_from_month(conn, user_id: str) -> str:
+    row = conn.execute(
+        "SELECT snapshot_dirty_from_month FROM user_settings WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    return str(row[0] or "") if row else ""
+
+
+def ensure_closed_month_snapshots(conn, user_id: str, today: date | None = None, force: bool = False) -> dict:
+    """Rebuild all snapshots when a closed month is missing one, or when dirty is set (force)."""
+    closed_through = previous_month_key(today)
+    missing = find_missing_snapshot_months(conn, user_id, closed_through)
+    if not missing and not force:
+        return {"rebuilt": False, "missing": []}
+    summary = rebuild_monthly_snapshots(conn, user_id)  # also clears snapshot_dirty_from_month
+    conn.commit()
+    return {"rebuilt": True, "missing": missing, "forced": force, "snapshotCount": len(summary["snapshots"])}
+
+
 def sqlite_bridge_status(conn, user_id: str, db_path: Path):
     return {
         "dbPath": str(db_path),
@@ -679,6 +727,33 @@ def upsert_transaction(conn, user_id: str, doc_id: str, payload: dict, partial: 
         )
 
 
+class ConflictError(Exception):
+    """Request conflicts with current data (HTTP 409)."""
+
+
+def ensure_item_unreferenced(conn, user_id: str, collection: str, doc_id: str) -> None:
+    """Refuse to delete an account/category that transactions or recurring entries still use."""
+    if collection == "accounts":
+        kind, recurring_column = "account", "account_id"
+    else:
+        kind, recurring_column = "category", "category_id"
+    used_by_transactions = conn.execute(
+        """
+        SELECT 1 FROM transactions
+        WHERE user_id = ?
+          AND ((from_kind = ? AND from_id = ?) OR (to_kind = ? AND to_id = ?))
+        LIMIT 1
+        """,
+        (user_id, kind, doc_id, kind, doc_id),
+    ).fetchone()
+    used_by_recurring = conn.execute(
+        f"SELECT 1 FROM recurring_entries WHERE user_id = ? AND {recurring_column} = ? LIMIT 1",
+        (user_id, doc_id),
+    ).fetchone()
+    if used_by_transactions or used_by_recurring:
+        raise ConflictError("此項目已有記錄或固定支出在使用，不能直接刪除。")
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "SQLiteBridge/1.0"
 
@@ -712,6 +787,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.write_json(HTTPStatus.OK, response)
         except KeyError as exc:
             self.write_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except ConflictError as exc:
+            self.write_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except PermissionError as exc:
             self.write_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
         except ValueError as exc:
@@ -770,6 +847,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             elif not self.server.allow_unauthenticated:
                 raise PermissionError("Bridge 未啟用登入，資料 API 已拒絕存取。")
             user_id = self.server.user_id
+            self.check_snapshots(conn, user_id)
             if path == "/settings/state" and method == "GET":
                 return load_settings(conn, user_id)
             if path == "/settings/replace" and method == "POST":
@@ -894,6 +972,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         }.get(name)
                         if not table:
                             raise ValueError(f"不支援的集合：{name}")
+                        if name in {"accounts", "categories"}:
+                            ensure_item_unreferenced(conn, user_id, name, doc_id)
                         conn.execute(f"DELETE FROM {table} WHERE user_id = ? AND id = ?", (user_id, doc_id))
                         conn.commit()
                         return {"ok": True}
@@ -920,6 +1000,28 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if name == "transactions":
             return upsert_transaction(conn, user_id, doc_id, payload, partial)
         raise ValueError(f"不支援的集合：{name}")
+
+    def check_snapshots(self, conn, user_id: str) -> None:
+        """Before serving data: rebuild if dirty is set, or once per month if a closed month is missing a snapshot."""
+        check_key = previous_month_key()
+        if not read_dirty_from_month(conn, user_id) and self.server.snapshot_check_key == check_key:
+            return
+        with self.server.snapshot_check_lock:
+            dirty = read_dirty_from_month(conn, user_id)
+            if not dirty and self.server.snapshot_check_key == check_key:
+                return
+            if dirty and time.time() < self.server.snapshot_failed_until:
+                return  # recent rebuild failed; do not retry on every request
+            try:
+                result = ensure_closed_month_snapshots(conn, user_id, force=bool(dirty))
+                if result["rebuilt"]:
+                    reason = "dirty" if dirty else "missing"
+                    print(f"snapshot check: rebuilt ({reason}), missing={result['missing']}", flush=True)
+            except Exception as exc:  # never fail the user's request because of the background check
+                conn.rollback()
+                self.server.snapshot_failed_until = time.time() + 300
+                print(f"snapshot check failed: {exc}", flush=True)
+            self.server.snapshot_check_key = check_key
 
     def read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -1046,6 +1148,9 @@ def main() -> int:
     server.sessions = {}
     server.failed_login_attempts = {}
     server.allowed_origins = parse_allowed_origins(args.cors_origin)
+    server.snapshot_check_key = ""
+    server.snapshot_check_lock = threading.Lock()
+    server.snapshot_failed_until = 0.0
     print(f"SQLite bridge listening on http://{args.host}:{args.port} user_id={args.user_id} db={db_path}")
     if server.login_email and server.login_password:
         print(f"SQLite bridge login enabled for {server.login_email}")

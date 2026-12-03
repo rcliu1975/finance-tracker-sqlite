@@ -23,7 +23,6 @@ SQLite 版本把 snapshot 狀態拆成兩層：
 | `npm run sqlite:import-csv -- ...` | 否 | 是 | 匯入後直接重建全部 SQLite snapshots |
 | `npm run sqlite:rebuild-snapshots -- ... --apply` | 否 | 是 | 直接重建並覆寫 `monthly_snapshots` |
 | UI 按「重建 snapshots」 | 否 | 是 | 經由 bridge admin API 重建 |
-| `npm run sqlite:import-firestore -- ...` | 否 | 否 | 匯入 Firestore 既有 snapshot，不是重算 |
 | UI 新增交易 | 是 | 否 | 標記交易月份為 dirty |
 | UI 編輯交易 | 是 | 否 | 標記舊月份與新月份中較早者為 dirty |
 | UI 刪除交易 | 是 | 否 | 標記該交易月份為 dirty |
@@ -70,14 +69,6 @@ SQLite 版本把 snapshot 狀態拆成兩層：
 
 這條是從前端按下「重建 snapshots」按鈕後，走 bridge admin API 重建。
 
-### 4. `sqlite:import-firestore`
-
-路徑：
-
-- [scripts/export-firestore-to-sqlite.py](scripts/export-firestore-to-sqlite.py)
-
-這條會把 Firestore 現有的 `monthlySnapshots` 匯進 SQLite，但不是「重新計算」。
-所以它會改到 SQLite 內的 snapshot 數值，但來源是 Firestore 舊資料，不是 SQLite 即時計算結果。
 
 ## 只會標 dirty，不會直接 rebuild 的操作
 

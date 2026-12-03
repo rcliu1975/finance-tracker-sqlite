@@ -531,8 +531,6 @@ python3 scripts/reverse_proxy.py
 
 這個 repo 是從 `finance-tracking` 拆出的 SQLite 主線版本。現在建議把資料放在本機 SQLite database，透過 CLI 匯入 / 匯出，並用 SQLite bridge 啟動 Web UI。
 
-Firebase / Firestore 只保留相容與遷移路徑，相關說明見 [FIRESTORE_COMPAT.md](FIRESTORE_COMPAT.md)。
-
 ## 建議日常流程
 
 以下以這幾個路徑為例，請換成你的實際檔名：
@@ -870,7 +868,7 @@ SQLite bridge 登入是本機 bridge 的保護層，不是前端自助註冊。�
 5. `~/.cloudflared/<tunnel-id>.json`
 6. `/etc/caddy/Caddyfile`
 7. `~/finance-tracker-backups/`
-8. `app-config.js`、systemd service files、Firebase 相容檔案
+8. `app-config.js`、systemd service files
 
 ```bash
 systemctl --user restart finance-tracker-sqlite-frontend.service
@@ -1035,14 +1033,12 @@ CORS 只處理「哪個瀏覽器 origin 可以呼叫 bridge」，不處理「誰
 - [scripts/sqlite-http-bridge.py](scripts/sqlite-http-bridge.py): SQLite HTTP bridge
 - [scripts/rebuild-sqlite-snapshots.py](scripts/rebuild-sqlite-snapshots.py): 重建月快照
 - [scripts/verify-sqlite-db.py](scripts/verify-sqlite-db.py): 驗證 SQLite database
-- [FIRESTORE_COMPAT.md](FIRESTORE_COMPAT.md): Firebase / Firestore 相容流程
 
 ## 補充文件
 
 - [SNAPSHOT_BEHAVIOR.md](SNAPSHOT_BEHAVIOR.md): 哪些操作會標 dirty、哪些會直接重建 snapshot
 - [SQLITE_QUICKSTART.md](SQLITE_QUICKSTART.md): SQLite 快速啟動筆記
 - [sqlite/README.md](sqlite/README.md): SQLite schema 與資料對照
-- [sqlite/firestore-mapping.md](sqlite/firestore-mapping.md): Firestore 到 SQLite 對照
 
 ## scripts 補充索引
 

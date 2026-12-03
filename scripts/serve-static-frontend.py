@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import mimetypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +16,6 @@ EXACT_PUBLIC_FILES = {
     "app.js",
     "favicon.svg",
     "app-config.js",
-    "firebase-config.js",
 }
 
 
@@ -48,6 +48,11 @@ def normalize_relative_path(raw_path: str) -> str:
     if any(part in {"", ".", ".."} or part.startswith(".") for part in parts):
         return ""
     return relative
+
+
+def etag_matches(if_none_match: str, etag: str) -> bool:
+    candidates = [value.strip() for value in str(if_none_match or "").split(",") if value.strip()]
+    return any(value == "*" or value.removeprefix("W/") == etag for value in candidates)
 
 
 def is_allowed_frontend_file(relative_path: str, extra_files: set[str]) -> bool:
@@ -83,18 +88,28 @@ class FrontendHandler(BaseHTTPRequestHandler):
             return
 
         body = file_path.read_bytes()
+        etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+        if etag_matches(self.headers.get("If-None-Match", ""), etag):
+            # Unchanged since the browser last fetched it: send headers only.
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_security_headers(relative_path, etag)
+            self.end_headers()
+            return
         content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
         self.send_response(HTTPStatus.OK)
-        self.send_security_headers(relative_path)
+        self.send_security_headers(relative_path, etag)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if send_body:
             self.wfile.write(body)
 
-    def send_security_headers(self, relative_path: str) -> None:
-        cache_control = "no-store" if relative_path in {"app-config.js", "firebase-config.js"} else "public, max-age=300"
+    def send_security_headers(self, relative_path: str, etag: str) -> None:
+        # Always revalidate with the server (ETag -> 304 when unchanged), so a deploy takes effect
+        # on the next page load without users having to hard-refresh.
+        cache_control = "no-store" if relative_path in {"app-config.js"} else "no-cache"
         self.send_header("Cache-Control", cache_control)
+        self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
