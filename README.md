@@ -13,6 +13,7 @@
 - `~/.config/finance-tracker-sqlite/systemd.env`
 - `~/.config/systemd/user/finance-tracker-sqlite-frontend.service`
 - `匯出的 .csv`
+- `SHA256SUMS`（步驟 2 產生，用來校驗上述檔案的完整性）
 
 ### Ubuntu 安裝 Borg 及 初始化 repo
 
@@ -51,6 +52,11 @@ cp finance-tracker.db finance-tracker-backups/latest
 cp .config/systemd/user/finance-tracker-sqlite-frontend.service finance-tracker-backups/latest
 cp .config/finance-tracker-sqlite/systemd.env finance-tracker-backups/latest
 cp ~/WorkSpace/finance-tracker-sqlite/.env finance-tracker-backups/latest
+
+# 產生 SHA256SUMS 校驗檔（與 latest 內的檔案放在一起，會一併進入 Borg）
+cd finance-tracker-backups/latest
+sha256sum finance-tracker.db finance-tracker-sqlite-frontend.service systemd.env .env items.csv records.csv export.json > SHA256SUMS
+cd "$HOME"
 
 #恢復服務
 systemctl --user start finance-tracker-sqlite-frontend.service
@@ -118,8 +124,8 @@ journalctl --user -u cloudflared-tunnel.service --no-pager -n 100
 ### 用 prune 清理歷史版本
 
 ```bash
-borg prune -v --list rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --glob-archives 'finance-tracker-*' --keep-daily=7 --keep-weekly=4 --keep-monthly=12
-borg compact ssh://backup-host/./borg/finance-tracker
+borg prune -v --list rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --remote-path /opt/bin/borg --glob-archives 'finance-tracker-*' --keep-daily=7 --keep-weekly=4 --keep-monthly=12
+borg compact rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --remote-path /opt/bin/borg
 ```
 
 borg prune 會保留：最近 7 天的每日備份, 最近 4 週的每週備份, 最近 12 個月的每月備份
@@ -180,6 +186,9 @@ cd "$HOME/finance-tracker-restore/$DATECODE"
 
 # 取回 archive
 borg extract rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker::finance-tracker-$DATECODE --remote-path /opt/bin/borg --strip-components 2
+
+# 檢查 SHA256SUMS：每個檔案都必須顯示 OK；若出現 FAILED 或 No such file，請勿使用此備份，改用較早的 archive
+sha256sum -c SHA256SUMS
 
 # 放回 SQLite 資料
 cp "$HOME/finance-tracker-restore/$DATECODE/finance-tracker.db" "$HOME/finance-tracker.db"
@@ -314,7 +323,14 @@ WantedBy=default.target
 cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate
 ```
 
-若 service 正在運行，再重啟：
+載入並啟動新建立的 service（新 service 需先 enable）：
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now cloudflared-tunnel.service
+```
+
+之後只修改設定檔時，再重啟：
 
 ```bash
 systemctl --user restart cloudflared-tunnel.service
@@ -659,7 +675,7 @@ APP_SQLITE_API_BASE_URL=https://moneybook.example.com/bridge
 Browser
   -> https://moneybook.example.com
   -> Cloudflared tunnel
-  -> 本機 reverse proxy（Caddy 或 nginx，假設 listen 127.0.0.1:8080）
+  -> 本機 reverse proxy（Caddy 或 nginx，假設 listen 127.0.0.1:8000）
      -> /        轉給 http://127.0.0.1:5173
      -> /bridge/ 轉給 http://127.0.0.1:8765
 ```
@@ -681,7 +697,7 @@ credentials-file: /home/<user>/.cloudflared/<your-tunnel-id>.json
 
 ingress:
   - hostname: moneybook.example.com
-    service: http://127.0.0.1:8080
+    service: http://127.0.0.1:8000
   - service: http_status:404
 ```
 
@@ -696,7 +712,7 @@ cloudflared tunnel run <your-tunnel-name>
 `Caddyfile`：
 
 ```caddy
-:8080 {
+:8000 {
   handle_path /bridge/* {
     reverse_proxy 127.0.0.1:8765
   }
@@ -733,7 +749,7 @@ npm run sqlite:frontend -- \
   --login-password-env LOGIN_PASSWORD
 ```
 
-2. 啟動 Caddy 或 nginx，讓 `127.0.0.1:8080` 同時代理前端與 `/bridge/`
+2. 啟動 Caddy 或 nginx，讓 `127.0.0.1:8000` 同時代理前端與 `/bridge/`
 3. 啟動 `cloudflared tunnel run <your-tunnel-name>`
 4. 從外部打開 `https://moneybook.example.com`
 
@@ -787,7 +803,7 @@ cloudflared tunnel run <your-tunnel-name>
 ```
 
 
-這個安裝腳本會：
+以下是前端服務的建立流程（與還原步驟 4 相同）：
 
 1. 建立 `finance-tracker-sqlite-frontend.service`
 2. 建立 `~/.config/finance-tracker-sqlite/systemd.env`
@@ -843,7 +859,7 @@ SQLite bridge 登入是本機 bridge 的保護層，不是前端自助註冊。�
 | `~/finance-tracker.db`                                           | 正式 SQLite database             | 私人財務資料，應放 repo 外並定期備份                                     |
 | `~/finance-tracker-backups/`                                     | 匯出的 CSV / JSON 備份              | 依你的備份路徑調整                                                 |
 | `~/.config/finance-tracker-sqlite/systemd.env`                   | user-level systemd 啟動用環境變數     | 包含 bridge login；權限應為 `600`                                |
-| `~/.config/systemd/user/finance-tracker-sqlite-frontend.service` | 前端與 bridge 的 user service      | 由 `scripts/install_cloudflared_systemd_user.sh` 建立        |
+| `~/.config/systemd/user/finance-tracker-sqlite-frontend.service` | 前端與 bridge 的 user service      | 由還原步驟 4 建立        |
 | `~/.cloudflared/config.yml`                                      | Cloudflared tunnel ingress 設定  | 不在 repo；包含 tunnel 名稱與 ingress                             |
 | `~/.cloudflared/<tunnel-id>.json`                                | Cloudflared tunnel credentials | 敏感檔案，權限應限目前使用者                                            |
 | `/etc/caddy/Caddyfile`                                           | 正式反向代理設定                       | 系統層設定，不在 repo                                             |
@@ -872,7 +888,7 @@ SQLite bridge 登入是本機 bridge 的保護層，不是前端自助註冊。�
 
 ```bash
 systemctl --user restart finance-tracker-sqlite-frontend.service
-systemctl --user restart finance-tracker-sqlite-cloudflared.service
+systemctl --user restart cloudflared-tunnel.service
 sudo systemctl reload caddy
 npm run sqlite:verify-db -- --db "$DB" --user-id local-user
 ```
