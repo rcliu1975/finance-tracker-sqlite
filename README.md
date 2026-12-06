@@ -15,7 +15,7 @@
 - `匯出的 .csv`
 - `SHA256SUMS`（步驟 2 產生，用來校驗上述檔案的完整性）
 
-### Ubuntu 安裝 Borg 及 初始化 repo
+### 0. Ubuntu 安裝 Borg 及 初始化 repo
 
 ```bash
 sudo apt update
@@ -27,7 +27,7 @@ sudo apt install borgbackup
 borg init --encryption=none rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --remote-path /opt/bin/borg
 ```
 
-### 步驟 1: 匯出可讀格式
+### 1: 匯出可讀格式
 
 先把資料匯出成 CSV / JSON，讓未來即使 SQLite schema 有變，也能重新建立資料。`~/finance-tracker-backups/latest/` 只保留最新一份。
 
@@ -41,7 +41,7 @@ npm run sqlite:export-records -- --db "$HOME/finance-tracker.db" --output "$HOME
 npm run sqlite:export-json -- --db "$HOME/finance-tracker.db" --output "$HOME/finance-tracker-backups/latest/export.json"
 ```
 
-### 步驟 2: 複製 `finance-tracker.db` ，`finance-tracker-sqlite-frontend.service` ，`systemd.env` 和  `.env`
+### 2: 複製 `finance-tracker.db` ，`finance-tracker-sqlite-frontend.service` ，`systemd.env` 和  `.env`
 
 ```bash
 #暫停會寫入 DB 的服務
@@ -62,7 +62,7 @@ cd "$HOME"
 systemctl --user start finance-tracker-sqlite-frontend.service
 ```
 
-### 步驟 3: 寫入 Borg repository
+### 3: 寫入 Borg repository
 
 ```bash
 cd "$HOME"
