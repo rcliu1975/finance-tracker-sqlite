@@ -358,11 +358,11 @@ caddy version
 sudo systemctl status caddy
 ```
 
-建立 `/etc/caddy/Caddyfile`：
+修改 `/etc/caddy/Caddyfile`：保留原有設定，僅在尚未有 `:8000` 區塊時追加以下內容；若已存在，請直接編輯原有區塊，避免重複。
 
 ```bash
 sudo mkdir -p /etc/caddy
-sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
+sudo tee -a /etc/caddy/Caddyfile >/dev/null <<'EOF'
 :8000 {
   handle_path /bridge/* {
     reverse_proxy 127.0.0.1:8765
@@ -375,23 +375,34 @@ sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
 EOF
 ```
 
-範例如下：
-```
+修改完成後，`/etc/caddy/Caddyfile` 的完整內容範例如下，其中 `:80` 為原有的預設設定，`:8000` 為新增的記帳系統反向代理設定。若原本有其他自訂設定，也應保留。
+```caddy
+
+#
+# Unless the file starts with a global options block, the first
+# uncommented line is always the address of your site.
+#
+# To use your own domain name (with automatic HTTPS), first make
+# sure your domain's A/AAAA DNS records are properly pointed to
+# this machine's public IP, then replace ":80" below with your
+# domain name.
 
 :80 {
-        # Set this path to your site's directory.
-        root * /usr/share/caddy
+	# Set this path to your site's directory.
+	root * /usr/share/caddy
 
-        # Enable the static file server.
-        file_server
+	# Enable the static file server.
+	file_server
 
-        # Another common task is to set up a reverse proxy:
-        # reverse_proxy localhost:8080
+	# Another common task is to set up a reverse proxy:
+	# reverse_proxy localhost:8080
 
-        # Or serve a PHP site through php-fpm:
-        # php_fastcgi localhost:9000
+	# Or serve a PHP site through php-fpm:
+	# php_fastcgi localhost:9000
 }
 
+# Refer to the Caddy docs for more information:
+# https://caddyserver.com/docs/caddyfile
 :8000 {
   handle_path /bridge/* {
     reverse_proxy 127.0.0.1:8765
@@ -404,9 +415,10 @@ EOF
 
 ```
 
-重啟 Caddy：
+驗證設定並重啟 Caddy：
 
 ```bash
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 sudo systemctl enable caddy
 sudo systemctl restart caddy
 ```
@@ -510,41 +522,6 @@ systemctl --user daemon-reload
 ---
 
 # 以下為未整理資料:
-
----
-
-# 手動啟動 
-
-
-* **先把 systemd.env 裡的變數轉成環境變數 再啟動 sqlite:frontend**：
-
-```bash
-cd /home/roger/WorkSpace/finance-tracker-sqlite
-set -a
-source /home/roger/.config/finance-tracker-sqlite/systemd.env
-PUBLIC_ORIGIN='http://192.168.0.48:5000'
-set +a
-
-"$NPM_BIN" run sqlite:frontend -- \
-    --db "$DB_PATH" \
-    --user-id "$USER_ID" \
-    --bridge-host "$BRIDGE_HOST" \
-    --serve-host "$SERVE_HOST" \
-    --public-origin "$PUBLIC_ORIGIN" \
-    --login-email-env LOGIN_EMAIL \
-    --login-password-env LOGIN_PASSWORD
-```
-
-PS:  要先用 `ip a` 來查尋 ip。
-
-* **在另一個視窗啟動 reverse proxy**：
-
-```bash
-cd /home/roger/WorkSpace/finance-tracker-sqlite
-python3 scripts/reverse_proxy.py
-```
-
-* **然後用 Chrome 連 `http://192.168.0.138:5000`**。
 
 ---
 
