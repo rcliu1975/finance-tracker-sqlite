@@ -1,12 +1,12 @@
 # 家庭理財記帳 SQLite 版
 
-# 利用 Borg 備份及還原流程
+# 一. 利用 Borg 備份及還原流程
 
-## 備份至 Borg archive 流程
+## a. 備份至 Borg archive 流程
 
  `finance-tracker-sqlite` 可以從 GitHub `git clone` 取得，Borg 只需保存「資料」與「必要的本機設定」。
 
-需要放進 Borg 的內容
+### 需要放進 Borg 的內容
 
 - `~/finance-tracker.db`
 - `~/WorkSpace/finance-tracker-sqlite/.env`
@@ -15,7 +15,7 @@
 - `匯出的 .csv`
 - `SHA256SUMS`（步驟 2 產生，用來校驗上述檔案的完整性）
 
-### 1. Ubuntu 安裝 Borg 及 初始化 repo
+### Ubuntu 安裝 Borg 及 初始化 repo
 
 ```bash
 sudo apt update
@@ -27,7 +27,7 @@ sudo apt install borgbackup
 borg init --encryption=none rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --remote-path /opt/bin/borg
 ```
 
-### 2: 匯出可讀格式
+### 步驟 1: 匯出可讀格式
 
 先把資料匯出成 CSV / JSON，讓未來即使 SQLite schema 有變，也能重新建立資料。`~/finance-tracker-backups/latest/` 只保留最新一份。
 
@@ -41,7 +41,7 @@ npm run sqlite:export-records -- --db "$HOME/finance-tracker.db" --output "$HOME
 npm run sqlite:export-json -- --db "$HOME/finance-tracker.db" --output "$HOME/finance-tracker-backups/latest/export.json"
 ```
 
-### 3: 複製 `finance-tracker.db` ，`finance-tracker-sqlite-frontend.service` ，`systemd.env` 和  `.env`
+### 步驟 2: 複製 `finance-tracker.db` ，`finance-tracker-sqlite-frontend.service` ，`systemd.env` 和  `.env`
 
 ```bash
 #暫停會寫入 DB 的服務
@@ -62,7 +62,7 @@ cd "$HOME"
 systemctl --user start finance-tracker-sqlite-frontend.service
 ```
 
-### 4: 寫入 Borg repository
+### 步驟 3: 寫入 Borg repository
 
 ```bash
 cd "$HOME"
@@ -70,7 +70,7 @@ borg create --stats --progress rcliu@qnap:/share/Backup3/BorgRepo_finance-tracke
 ```
 
 
-## 移除網域
+## b. 移除網域
 移除網域包含修改本機 Ingress 與刪除 Cloudflare DNS 紀錄兩部分。
 
 ### 修改本機 Ingress：
@@ -88,7 +88,7 @@ borg create --stats --progress rcliu@qnap:/share/Backup3/BorgRepo_finance-tracke
 
 ---
 
-## 常用管理指令
+## c. 常用管理指令
 
 停止：
 
@@ -118,7 +118,7 @@ journalctl --user -u cloudflared-tunnel.service --no-pager -n 100
 
 ---
 
-## Borg 維謢指令 (參考 AI-notes/QNAP使用Borg.md)
+## d. Borg 維謢指令 (參考 AI-notes/QNAP使用Borg.md)
 
 
 ### 用 prune 清理歷史版本
@@ -138,7 +138,7 @@ borg list rcliu@qnap:/share/Backup3/BorgRepo_finance-tracker --remote-path /opt/
 
 ---
 
-## 由 Borg archive 還原到新電腦的流程
+## e. 由 Borg archive 還原到新電腦的流程
 
 ### 步驟 1: 在新電腦 clone repo
 
@@ -441,7 +441,7 @@ cd "$HOME/WorkSpace/finance-tracker-sqlite"
 npm run sqlite:verify-db -- --db "$HOME/finance-tracker.db" --user-id local-user
 ```
 
-# 常用服務維護指令
+# 二. 常用服務維護指令
 
 * **查看服務狀態**：
 
@@ -471,7 +471,7 @@ systemctl --user daemon-reload
 
 ---
 
-# 更新 SQLite 的 monthly_snapshots，執行：   
+# 三. 更新 SQLite 的 monthly_snapshots，執行：   
 
   1. 重新計算月快照   
   2. 寫回 monthly_snapshots   
@@ -508,6 +508,9 @@ systemctl --user daemon-reload
 
 ---
 ---
+
+# 以下為未整理資料:
+
 ---
 
 # 手動啟動 
